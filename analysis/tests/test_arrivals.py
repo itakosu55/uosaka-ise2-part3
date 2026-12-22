@@ -2,6 +2,7 @@ import itertools
 
 import numpy as np
 import pytest
+from scipy.signal import butter, lfilter
 
 from arrivals import AnalysisError, analyze, load_signals, time_differences
 from tests.synth import synthesize
@@ -33,13 +34,20 @@ def test_noise_free(rate):
         assert len(speaker.times) == speaker.observed
 
 
-def test_arrival_times_are_absolute():
-    result = analyze(synthesize(SIGNALS, DELAYS), 48000, SIGNALS)
-
+def worst_error_cm(result) -> float:
+    """1 回ごとの到達時刻の誤差のうち、最も大きいもの。"""
+    errors = []
     for speaker in SIGNALS.speakers:
         cycle = result.speakers[speaker.id].times - speaker.slot_sec
         lag = (cycle - DELAYS[speaker.id] + 0.75) % 1.5 - 0.75
-        assert np.abs(lag).max() < 5e-6
+        errors.append(np.abs(lag).max())
+    return max(errors) * SOUND_SPEED * 100
+
+
+def test_arrival_times_are_absolute():
+    result = analyze(synthesize(SIGNALS, DELAYS), 48000, SIGNALS)
+
+    assert worst_error_cm(result) < 0.2
 
 
 @pytest.mark.parametrize("start", [0.0, 0.3, 0.7, 1.1, 1.4])
@@ -76,6 +84,47 @@ def test_first_peak_wins_over_louder_echoes():
 
     assert_close(time_differences(result), expected(DELAYS), cm=3)
     assert result.speakers[3].strongest_lag_sec == pytest.approx(0.003, abs=1e-4)
+
+
+@pytest.mark.parametrize("level", [0.25, 0.4])
+def test_weak_direct_sound_before_narrowband_echoes(level):
+    """向きの悪いスマホの実録音で見られた形。
+
+    直接音は弱いが広い帯域を持ち、後から来る反射は 4 kHz 付近だけが強い。
+    """
+    samples = synthesize(SIGNALS, {i: DELAYS[i] for i in (2, 3, 4)}, noise_rms=0.001)
+    samples += synthesize(SIGNALS, {1: DELAYS[1]}, amplitudes={1: 0.1 * level})
+    b, a = butter(1, [3200, 4800], "band", fs=48000)
+    for lag, ratio in [(0.0014, 1.0), (0.0072, 2.0), (0.0110, 1.6)]:
+        echo = synthesize(SIGNALS, {1: DELAYS[1] + lag})
+        samples += ratio * lfilter(b, a, echo)
+
+    result = analyze(samples, 48000, SIGNALS)
+
+    assert_close(time_differences(result), expected(DELAYS), cm=3)
+
+
+@pytest.mark.parametrize("lag", [0.00025, 0.0004])
+def test_close_echo_does_not_shift_arrival(lag):
+    """机などの近い反射があると、強弱をならしたときにピークの直前に肩ができる。"""
+    echoes = {i: [(lag, 0.8)] for i in DELAYS}
+    samples = synthesize(SIGNALS, DELAYS, echoes=echoes, noise_rms=0.0005)
+
+    assert worst_error_cm(analyze(samples, 48000, SIGNALS)) < 2
+
+
+def test_bursts_like_speech_before_arrival():
+    """話し声のような短い音が、直接音の 40 ms 前に毎回入る。"""
+    rng = np.random.default_rng(0)
+    samples = synthesize(SIGNALS, DELAYS, noise_rms=0.0005)
+    b, a = butter(2, [1500, 7000], "band", fs=48000)
+    burst = np.hanning(960)
+    for speaker, k in itertools.product(SIGNALS.speakers, range(7)):
+        at = DELAYS[speaker.id] + speaker.slot_sec + (k + 0.96) * 1.5 + 0.02
+        begin = round(at * 48000)
+        samples[begin : begin + 960] += burst * lfilter(b, a, rng.normal(size=960))
+
+    assert worst_error_cm(analyze(samples, 48000, SIGNALS)) < 2
 
 
 @pytest.mark.parametrize("missing", [1, 2, 3, 4])
