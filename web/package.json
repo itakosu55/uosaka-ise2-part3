@@ -2,13 +2,14 @@
   "name": "web",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev": "react-router dev",
     "build": "react-router build",
-    "preview": "npm run build && vite preview",
+    "preview": "pnpm run build && vite preview",
     "test": "vitest run",
     "typecheck": "cf workers types && react-router typegen && tsc -b",
-    "deploy": "npm run build && cf deploy --prebuilt"
+    "deploy": "pnpm run build && cf deploy --prebuilt"
   },
   "dependencies": {
     "isbot": "^5.1.36",

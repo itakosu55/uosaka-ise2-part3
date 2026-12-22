@@ -8,14 +8,14 @@
 
 ```bash
 cd web
-npm install
+pnpm install
 cp .dev.vars.example .dev.vars
 ```
 
 `.dev.vars` の `ROOM_TOKEN` を任意のランダム文字列に変更してから起動します。
 
 ```bash
-npm run dev
+pnpm run dev
 ```
 
 `.dev.vars` は `.gitignore` 対象のため、コミットされません。
@@ -51,16 +51,16 @@ npm run dev
 
 ```bash
 cd web
-npm test
-npm run typecheck
-npm run build
+pnpm test
+pnpm run typecheck
+pnpm run build
 ```
 
 ## デプロイ
 
 `main` への Push で Workers Builds が自動デプロイします（Root directory: `web`）。
 
-- Build command: `npm test && npm run typecheck && npm run build`
-- Deploy command: `npx cf deploy --prebuilt`
+- Build command: `pnpm test && pnpm run typecheck && pnpm run build`
+- Deploy command: `pnpm exec cf deploy --prebuilt`
 
 `ROOM_TOKEN` は Cloudflare ダッシュボードの Settings → Variables and Secrets に Secret として設定します。

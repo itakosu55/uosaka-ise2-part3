@@ -1,0 +1,3 @@
+# インストール時のスクリプトは実行しない (workerd は OS 別パッケージの実行ファイルで動く)
+allowBuilds:
+  workerd: false
