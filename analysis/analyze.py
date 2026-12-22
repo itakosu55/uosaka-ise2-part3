@@ -27,6 +27,16 @@ def read_audio(path: Path, channel: int = 0) -> tuple[np.ndarray, int]:
 
     マイクの位置がチャンネルごとに違うので、混ぜずに 1 つだけ使う。
     """
+    data, rate = read_channels(path)
+    if not 0 <= channel < data.shape[1]:
+        raise AnalysisError(
+            f"チャンネル {channel} はありません (0 から {data.shape[1] - 1} まで)"
+        )
+    return data[:, channel], rate
+
+
+def read_channels(path: Path) -> tuple[np.ndarray, int]:
+    """録音 [サンプル, チャンネル] を、最大振幅 1 の浮動小数点で読む。"""
     if not path.is_file():
         raise AnalysisError(f"ファイルがありません: {path}")
     if path.suffix.lower() == ".wav":
@@ -49,17 +59,12 @@ def read_audio(path: Path, channel: int = 0) -> tuple[np.ndarray, int]:
 
     if data.ndim == 1:
         data = data[:, np.newaxis]
-    if not 0 <= channel < data.shape[1]:
-        raise AnalysisError(
-            f"チャンネル {channel} はありません (0 から {data.shape[1] - 1} まで)"
-        )
-    samples = data[:, channel]
-    if samples.dtype == np.uint8:
-        return (samples.astype(np.float32) - 128) / 128, rate
-    if np.issubdtype(samples.dtype, np.integer):
+    if data.dtype == np.uint8:
+        return (data.astype(np.float32) - 128) / 128, rate
+    if np.issubdtype(data.dtype, np.integer):
         # 24 ビットの WAV は、scipy が 32 ビットの上位に詰めて返す
-        return (samples / -float(np.iinfo(samples.dtype).min)).astype(np.float32), rate
-    return samples.astype(np.float32), rate
+        return (data / -float(np.iinfo(data.dtype).min)).astype(np.float32), rate
+    return data.astype(np.float32), rate
 
 
 def _read_wav(path: Path) -> tuple[int, np.ndarray]:
