@@ -15,7 +15,7 @@ import {
   type ClockSample,
   type DriftGuardState,
 } from "~/lib/clock";
-import { buildPeriodBuffer } from "~/lib/dsp";
+import { buildLoop } from "~/lib/sounds";
 import {
   ALLOWED_DURATIONS_SEC,
   DEFAULT_DURATION_SEC,
@@ -50,6 +50,7 @@ interface StatusSnapshot {
   readonly isPlayingAudio: boolean;
   readonly isWaitingStart: boolean;
   readonly isPastStopTime: boolean;
+  readonly isSilentHere: boolean;
   readonly countdownSec: number | null;
   readonly expectedPosMs: number | null;
   readonly actualPosMs: number | null;
@@ -63,6 +64,7 @@ const INITIAL_STATUS: StatusSnapshot = {
   isPlayingAudio: false,
   isWaitingStart: false,
   isPastStopTime: false,
+  isSilentHere: false,
   countdownSec: null,
   expectedPosMs: null,
   actualPosMs: null,
@@ -76,7 +78,6 @@ const PERIODIC_PING_COUNT = 5;
 const PERIODIC_PING_INTERVAL_MS = 100;
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 15_000;
-const PERIOD_MS = SIGNALS.periodSec * 1000;
 
 export function meta({}: Route.MetaArgs) {
   return [
@@ -98,16 +99,32 @@ function getAudioContextConstructor(): typeof AudioContext | null {
   return w.AudioContext ?? w.webkitAudioContext ?? null;
 }
 
-function createAudioBufferFromPeriod(
+interface Loop {
+  readonly key: string;
+  readonly buffer: AudioBuffer;
+  readonly periodMs: number;
+}
+
+type SoundSelection = Pick<PlaybackState, "sound" | "sweepSpeakerId">;
+
+function getLoopKey({ sound = "chirp", sweepSpeakerId = null }: SoundSelection): string {
+  return `${sound}:${sweepSpeakerId ?? ""}`;
+}
+
+/** 選ばれた音を、この端末が鳴らす形にする。この端末が鳴らさない音なら null */
+function createLoop(
   ctx: AudioContext,
+  selection: SoundSelection,
   speakerId: SpeakerId,
   channel: Channel,
-): AudioBuffer {
-  const data = buildPeriodBuffer(SIGNALS, speakerId, channel, ctx.sampleRate);
-  const buffer = ctx.createBuffer(2, data.length, ctx.sampleRate);
+): Loop | null {
+  const { sound = "chirp", sweepSpeakerId = null } = selection;
+  const data = buildLoop(sound, sweepSpeakerId, speakerId, channel, ctx.sampleRate);
+  if (!data) return null;
+  const buffer = ctx.createBuffer(2, data.left.length, ctx.sampleRate);
   buffer.copyToChannel(new Float32Array(data.left), 0);
   buffer.copyToChannel(new Float32Array(data.right), 1);
-  return buffer;
+  return { key: getLoopKey(selection), buffer, periodMs: data.periodSec * 1000 };
 }
 
 function readOutputTimestamp(ctx: AudioContext): { contextTime?: number; performanceTime?: number } | null {
@@ -125,7 +142,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
   const [token, setToken] = useState(loaderData.initialToken);
   const [speakerId, setSpeakerId] = useState<SpeakerId>(1);
   const [channel, setChannel] = useState<Channel>("left");
-  const [volumePercent, setVolumePercent] = useState(80);
+  const [volumePercent, setVolumePercent] = useState(100);
   const [durationSec, setDurationSec] = useState<number>(DEFAULT_DURATION_SEC);
 
   const [joined, setJoined] = useState(false);
@@ -146,6 +163,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
   const ctxStateChangeListenerRef = useRef<(() => void) | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const periodBufferRef = useRef<AudioBuffer | null>(null);
+  const loopRef = useRef<Loop | null>(null);
   const loopSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const testSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const driftGuardRef = useRef<DriftGuardState>(createDriftGuardState());
@@ -276,8 +294,18 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
 
       const ctx = audioCtxRef.current;
       const gainNode = gainNodeRef.current;
-      const buffer = periodBufferRef.current;
-      if (!ctx || !gainNode || !buffer) {
+      if (!ctx || !gainNode || !periodBufferRef.current) {
+        return;
+      }
+
+      if (loopRef.current?.key !== getLoopKey(nextState)) {
+        const { speakerId: ownId, channel: ownChannel } = joinConfigRef.current;
+        loopRef.current = createLoop(ctx, nextState, ownId, ownChannel);
+      }
+      const loop = loopRef.current;
+      if (!loop) {
+        // 無音の録音中や、ほかの端末だけが鳴らす試験音のとき
+        stopLoopSource();
         return;
       }
 
@@ -311,7 +339,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
         const plan = computeNextStartPlan({
           startAtServerMs: nextState.startAtServerMs,
           stopAtServerMs: nextState.stopAtServerMs,
-          periodMs: PERIOD_MS,
+          periodMs: loop.periodMs,
           serverNowMs,
           leadTimeMs,
         });
@@ -332,7 +360,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
           effectiveStartServerMs = plan.effectiveStartServerMs;
           break;
         }
-        leadTimeMs += PERIOD_MS;
+        leadTimeMs += loop.periodMs;
       }
 
       if (startWhen < 0 || stopWhen <= startWhen) {
@@ -340,7 +368,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
       }
 
       const source = ctx.createBufferSource();
-      source.buffer = buffer;
+      source.buffer = loop.buffer;
       source.loop = true;
       source.connect(gainNode);
 
@@ -454,6 +482,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
     stopTestSource();
     latestPlaybackRef.current = null;
     periodBufferRef.current = null;
+    loopRef.current = null;
 
     const gain = gainNodeRef.current;
     gainNodeRef.current = null;
@@ -752,11 +781,13 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
       gainNode.gain.value = Math.max(0, Math.min(1, volumePercent / 100));
       gainNode.connect(ctx.destination);
 
-      const periodBuffer = createAudioBufferFromPeriod(ctx, speakerId, channel);
+      const chirpLoop = createLoop(ctx, {}, speakerId, channel);
+      if (!chirpLoop) throw new Error("測位用の音を作れません");
 
       audioCtxRef.current = ctx;
       gainNodeRef.current = gainNode;
-      periodBufferRef.current = periodBuffer;
+      periodBufferRef.current = chirpLoop.buffer;
+      loopRef.current = chirpLoop;
     } catch {
       void ctx.close().catch(() => undefined);
       teardown();
@@ -870,6 +901,14 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
       const hasLoop = loopSourceRef.current !== null;
       const ctxRunning = activeCtx ? isAudioContextRunning(activeCtx.state) : false;
 
+      const current = latestPlaybackRef.current;
+      const isSilentHere =
+        Boolean(current?.playing) &&
+        !isPastStopTime &&
+        (current?.sound === "silence" ||
+          (current?.sound === "sweep" &&
+            current.sweepSpeakerId !== joinConfigRef.current.speakerId));
+
       let isPlayingAudio = false;
       let isWaitingStart = false;
       let countdownSec: number | null = null;
@@ -900,7 +939,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
             offsetMs: best.offsetMs,
             scheduledStartAudioSec: startAudioSec,
             originStartServerMs: originServerMs,
-            periodMs: PERIOD_MS,
+            periodMs: loopRef.current?.periodMs ?? SIGNALS.periodSec * 1000,
           });
           if (driftResult) {
             expectedPosMs = driftResult.expectedPosMs;
@@ -924,6 +963,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
         isPlayingAudio,
         isWaitingStart,
         isPastStopTime,
+        isSilentHere,
         countdownSec,
         expectedPosMs,
         actualPosMs,
@@ -1246,7 +1286,9 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
 
               <dt className="text-slate-500">再生</dt>
               <dd className="text-right font-semibold text-slate-900">
-                {getPlaybackStatusLabel({
+                {status.isSilentHere
+                  ? "待機中（この端末は鳴らしません）"
+                  : getPlaybackStatusLabel({
                   isWaitingStart: status.isWaitingStart,
                   countdownSec: status.countdownSec,
                   isPlayingAudio: status.isPlayingAudio,

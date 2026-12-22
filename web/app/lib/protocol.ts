@@ -1,3 +1,17 @@
+import {
+  isFieldLayout,
+  isRecorderInfo,
+  isRecordingSummary,
+  isRun,
+  isRunRequest,
+  isSoundKind,
+  type FieldLayout,
+  type RecorderInfo,
+  type RecordingSummary,
+  type Run,
+  type RunRequest,
+  type SoundKind,
+} from "./field";
 import { isSpeakerId, type Channel, type SpeakerId } from "./signals";
 
 export const ALLOWED_DURATIONS_SEC = [10, 30, 60, 300] as const;
@@ -13,6 +27,18 @@ export interface PlaybackState {
   readonly durationSec: number | null;
   readonly stopAtServerMs: number | null;
   readonly updatedAtServerMs: number;
+  /** 省略時は測位用の音 (chirp) */
+  readonly sound?: SoundKind;
+  /** sweep を鳴らすスピーカー。ほかの端末は鳴らさない */
+  readonly sweepSpeakerId?: SpeakerId | null;
+}
+
+/** 現地検証 (/field) の状態。/speaker は使わない */
+export interface FieldState {
+  readonly recorders: readonly RecorderInfo[];
+  /** 新しい順 */
+  readonly runs: readonly Run[];
+  readonly layout: FieldLayout | null;
 }
 
 export interface SpeakerInfo {
@@ -26,7 +52,15 @@ export type ClientMessage =
   | { readonly type: "join"; readonly speakerId: SpeakerId; readonly channel: Channel }
   | { readonly type: "ping"; readonly id: number; readonly t0: number }
   | { readonly type: "start"; readonly durationSec: number }
-  | { readonly type: "stop" };
+  | { readonly type: "stop" }
+  | {
+      readonly type: "recorder";
+      readonly recorder: RecorderInfo;
+      readonly summary: RecordingSummary | null;
+    }
+  | { readonly type: "prepare"; readonly request: RunRequest }
+  | { readonly type: "start-now" }
+  | { readonly type: "layout"; readonly layout: FieldLayout };
 
 export type ServerMessage =
   | {
@@ -35,6 +69,7 @@ export type ServerMessage =
       readonly serverNowMs: number;
       readonly playback: PlaybackState;
       readonly speakers: readonly SpeakerInfo[];
+      readonly field: FieldState;
     }
   | {
       readonly type: "pong";
@@ -46,6 +81,7 @@ export type ServerMessage =
       readonly type: "state";
       readonly playback: PlaybackState;
       readonly speakers: readonly SpeakerInfo[];
+      readonly field: FieldState;
     }
   | { readonly type: "error"; readonly message: string };
 
@@ -86,7 +122,21 @@ export function isPlaybackState(value: unknown): value is PlaybackState {
   if (startAtServerMs !== null && !isFiniteNumber(startAtServerMs)) return false;
   if (durationSec !== null && !isFiniteNumber(durationSec)) return false;
   if (stopAtServerMs !== null && !isFiniteNumber(stopAtServerMs)) return false;
+  if (value.sound !== undefined && !isSoundKind(value.sound)) return false;
+  const { sweepSpeakerId } = value;
+  if (sweepSpeakerId != null && !isSpeakerId(sweepSpeakerId)) return false;
   return true;
+}
+
+export function isFieldState(value: unknown): value is FieldState {
+  return (
+    isPlainObject(value) &&
+    Array.isArray(value.recorders) &&
+    value.recorders.every(isRecorderInfo) &&
+    Array.isArray(value.runs) &&
+    value.runs.every(isRun) &&
+    (value.layout === null || isFieldLayout(value.layout))
+  );
 }
 
 export function isSpeakerInfo(value: unknown): value is SpeakerInfo {
@@ -139,6 +189,23 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "stop": {
       return { type: "stop" };
     }
+    case "recorder": {
+      const { recorder, summary } = parsed;
+      if (!isRecorderInfo(recorder)) return null;
+      if (summary !== null && !isRecordingSummary(summary)) return null;
+      return { type: "recorder", recorder, summary };
+    }
+    case "prepare": {
+      if (!isRunRequest(parsed.request)) return null;
+      return { type: "prepare", request: parsed.request };
+    }
+    case "start-now": {
+      return { type: "start-now" };
+    }
+    case "layout": {
+      if (!isFieldLayout(parsed.layout)) return null;
+      return { type: "layout", layout: parsed.layout };
+    }
     default:
       return null;
   }
@@ -160,7 +227,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         !isFiniteNumber(parsed.serverNowMs) ||
         !isPlaybackState(parsed.playback) ||
         !Array.isArray(parsed.speakers) ||
-        !parsed.speakers.every(isSpeakerInfo)
+        !parsed.speakers.every(isSpeakerInfo) ||
+        !isFieldState(parsed.field)
       ) {
         return null;
       }
@@ -170,6 +238,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         serverNowMs: parsed.serverNowMs,
         playback: parsed.playback,
         speakers: parsed.speakers,
+        field: parsed.field,
       };
     }
     case "pong": {
@@ -192,7 +261,8 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       if (
         !isPlaybackState(parsed.playback) ||
         !Array.isArray(parsed.speakers) ||
-        !parsed.speakers.every(isSpeakerInfo)
+        !parsed.speakers.every(isSpeakerInfo) ||
+        !isFieldState(parsed.field)
       ) {
         return null;
       }
@@ -200,6 +270,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         type: "state",
         playback: parsed.playback,
         speakers: parsed.speakers,
+        field: parsed.field,
       };
     }
     case "error": {
