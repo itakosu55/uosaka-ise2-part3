@@ -1,0 +1,9 @@
+/.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# 録音には人の声が入りうるので、リポジトリに入れない
+/recordings/
+*.wav
+*.m4a

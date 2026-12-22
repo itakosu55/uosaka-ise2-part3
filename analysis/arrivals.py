@@ -1,0 +1,312 @@
+"""録音から、各スピーカーの音の到達時刻を求める。
+
+1. 上昇・下降チャープそれぞれとの相互相関を取り、包絡線を作る。
+2. 1 周期ごとに折りたたみ、「上昇・上昇・下降・下降」の並びからスピーカーを特定する。
+3. 周期ごとに、しきい値を超えた最初のピークを到達時刻とする。壁などの反射は直接音より
+   遅れて届くので、最大のピークではなく最初のピークを選ぶ。
+4. 直線を当てはめて時計の進み方の違いを取り除き、録音の中央の時点での値にそろえる。
+"""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from scipy.signal import oaconvolve
+from scipy.stats import theilslopes
+
+SIGNALS_PATH = Path(__file__).resolve().parent.parent / "signals.json"
+
+# 予定時刻の前後で音を探す幅。教室の端から端まで (約 13 m) の 37 ms と、再生のズレを含む。
+SEARCH_SEC = 0.1
+# 探す範囲の直前で、雑音の大きさを測る幅。
+NOISE_SEC = 0.08
+# 検出に必要な、包絡線のピークと雑音の中央値との比。
+MIN_PEAK_TO_NOISE = 5.0
+# 最大のピークに対する、最初のピークの最小の比。チャープ自身の相関の裾 (約 0.2) より上に置く。
+FIRST_PEAK_RATIO = 0.4
+# 折りたたみの刻みの数と、そこで音があるとみなす中央値との比。
+FOLD_BINS = 300
+MIN_FOLD_RATIO = 2.0
+# 最も大きい音に対する、ほかの音の最小の比 (-60 dB)。無音の区間の計算誤差を拾わないため。
+MIN_RELATIVE_LEVEL = 1e-3
+# 時計の進み方を推定するのに必要な周期の数。これより短い録音では補正しない。
+MIN_PERIODS_FOR_DRIFT = 5
+
+
+class AnalysisError(Exception):
+    """録音から到達時刻を求められない。"""
+
+
+@dataclass(frozen=True)
+class Speaker:
+    id: int
+    slot_sec: float
+    start_hz: float
+    end_hz: float
+
+    @property
+    def sweep(self) -> tuple[float, float]:
+        return (self.start_hz, self.end_hz)
+
+
+@dataclass(frozen=True)
+class Signals:
+    period_sec: float
+    chirp_sec: float
+    fade_sec: float
+    speakers: tuple[Speaker, ...]
+
+
+@dataclass(frozen=True)
+class SpeakerArrivals:
+    """1 台のスピーカーの検出結果。時刻は録音の先頭からの秒数。"""
+
+    speaker_id: int
+    observed: int  # 音が入っているはずの周期の数
+    times: np.ndarray  # 検出できた周期の到達時刻
+    amplitude: float  # 到達した音の振幅の中央値 (最大振幅を 1 とする)
+    peak_to_noise: float
+    strongest_lag_sec: float  # 最大のピークの、最初のピークからの遅れの中央値
+    offset_sec: float  # 録音の中央の時点での、予定時刻からのズレ
+    drift_ppm: float | None
+    scatter_sec: float  # 直線からのばらつき (標準偏差に相当)
+
+
+@dataclass(frozen=True)
+class Analysis:
+    rate: int
+    duration_sec: float
+    speakers: dict[int, SpeakerArrivals]
+    warnings: list[str] = field(default_factory=list)
+
+
+def load_signals(path: Path = SIGNALS_PATH) -> Signals:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return Signals(
+        period_sec=raw["periodSec"],
+        chirp_sec=raw["chirpSec"],
+        fade_sec=raw["fadeSec"],
+        speakers=tuple(
+            Speaker(s["id"], s["slotSec"], s["startHz"], s["endHz"])
+            for s in raw["speakers"]
+        ),
+    )
+
+
+def chirp_at(t: np.ndarray, sweep: tuple[float, float], signals: Signals) -> np.ndarray:
+    """時刻 t (秒) でのチャープの値。虚部が web/app/lib/dsp.ts の波形 (振幅 1) にあたる。"""
+    start_hz, end_hz = sweep
+    duration, fade = signals.chirp_sec, signals.fade_sec
+    phase = 2 * np.pi * (start_hz * t + (end_hz - start_hz) / duration * t * t / 2)
+    edge = np.clip(np.minimum(t, duration - t) / fade, 0, 1)
+    return (1 - np.cos(np.pi * edge)) / 2 * np.exp(1j * phase)
+
+
+def matched_envelope(
+    samples: np.ndarray, rate: int, sweep: tuple[float, float], signals: Signals
+) -> np.ndarray:
+    """各サンプルからチャープが始まるとしたときの、チャープの振幅の推定値。"""
+    template = chirp_at(
+        np.arange(round(signals.chirp_sec * rate)) / rate, sweep, signals
+    )
+    template *= 2 / np.sum(np.abs(template) ** 2)
+    kernel = np.conj(template[::-1]).astype(np.complex64)
+    return np.abs(oaconvolve(samples, kernel, mode="valid"))
+
+
+def analyze(samples: np.ndarray, rate: int, signals: Signals) -> Analysis:
+    """1 チャンネルの録音 (最大振幅 1) を解析する。"""
+    samples = np.asarray(samples, dtype=np.float32)
+    duration = len(samples) / rate
+    # 4 台の音が、探す範囲ごと必ず 1 回は入る長さ
+    shortest = signals.period_sec + signals.chirp_sec + 2 * SEARCH_SEC + NOISE_SEC
+    if duration < shortest:
+        raise AnalysisError(
+            f"録音が短すぎます ({duration:.2f} 秒)。{shortest:.2f} 秒以上必要です"
+        )
+    if rate < 2 * max(max(s.sweep) for s in signals.speakers):
+        raise AnalysisError(f"サンプリング周波数 {rate} Hz が低すぎます")
+
+    envelopes = {
+        sweep: matched_envelope(samples, rate, sweep, signals)
+        for sweep in {s.sweep for s in signals.speakers}
+    }
+    origin, found = _identify_speakers(envelopes, rate, signals)
+
+    speakers = {}
+    for speaker in found:
+        result = _measure(
+            envelopes[speaker.sweep], rate, origin, speaker, signals, duration / 2
+        )
+        if result is not None:
+            speakers[speaker.id] = result
+    analysis = Analysis(rate, duration, speakers)
+    analysis.warnings.extend(_warnings(samples, analysis, signals))
+    return analysis
+
+
+def time_differences(
+    target: Analysis, reference: Analysis | None = None
+) -> dict[int, float]:
+    """最も番号の小さいスピーカーを 0 とした、到達時刻の差 (秒)。
+
+    そのままではスピーカーごとの再生のズレを含む。同時に録音した基準端末の結果を渡すと、
+    ズレが打ち消され、2 台の端末の位置の違いによる分だけが残る。
+    """
+    offsets = {i: s.offset_sec for i, s in target.speakers.items()}
+    if reference is not None:
+        offsets = {
+            i: offset - reference.speakers[i].offset_sec
+            for i, offset in offsets.items()
+            if i in reference.speakers
+        }
+    if not offsets:
+        return {}
+    base = offsets[min(offsets)]
+    return {i: offsets[i] - base for i in sorted(offsets)}
+
+
+def _identify_speakers(
+    envelopes: dict[tuple[float, float], np.ndarray], rate: int, signals: Signals
+) -> tuple[float, list[Speaker]]:
+    """周期の始まりの時刻と、音が聞こえるスピーカーを求める。"""
+    period = signals.period_sec
+    folded = {k: _fold(env, rate, period) for k, env in envelopes.items()}
+    centers = (np.arange(FOLD_BINS) + 0.5) * period / FOLD_BINS
+
+    loudest = max(folded, key=lambda k: folded[k].max())
+    least = MIN_RELATIVE_LEVEL * folded[loudest].max()
+    floors = {k: max(least, MIN_FOLD_RATIO * np.median(f)) for k, f in folded.items()}
+    if folded[loudest].max() <= floors[loudest]:
+        raise AnalysisError("スピーカーの音が見つかりません")
+    loudest_at = centers[folded[loudest].argmax()]
+
+    # 最も大きい音がどのスピーカーかを順に仮定し、ほかの音の並びが最もよく合うものを選ぶ
+    candidates = []
+    for assumed in (s for s in signals.speakers if s.sweep == loudest):
+        origin = loudest_at - assumed.slot_sec
+        lags = {}
+        for speaker in signals.speakers:
+            lag = (centers - origin - speaker.slot_sec + period / 2) % period
+            lag -= period / 2
+            near = np.abs(lag) <= SEARCH_SEC
+            own = np.where(near, folded[speaker.sweep], 0)
+            others = [f[near].max() for k, f in folded.items() if k != speaker.sweep]
+            if own.max() > max(floors[speaker.sweep], *others):
+                lags[speaker] = lag[own.argmax()]
+        candidates.append((origin, lags))
+
+    most = max(len(lags) for _, lags in candidates)
+    best = [c for c in candidates if len(c[1]) == most]
+    if len(best) > 1:
+        raise AnalysisError(
+            "聞こえる音が少なく、どのスピーカーの音かを特定できません "
+            f"(聞こえた音は {most} 台分)"
+        )
+    origin, lags = best[0]
+    return origin + (min(lags.values()) + max(lags.values())) / 2, list(lags)
+
+
+def _fold(envelope: np.ndarray, rate: int, period: float) -> np.ndarray:
+    """包絡線を 1 周期に折りたたみ、刻みごとの最大値を周期の間で平均する。"""
+    width = int(rate * period / FOLD_BINS)
+    count = len(envelope) // width
+    peaks = envelope[: count * width].reshape(count, width).max(axis=1)
+    phase = ((np.arange(count) + 0.5) * width / rate / period) % 1
+    index = (phase * FOLD_BINS).astype(int)
+    total = np.bincount(index, weights=peaks, minlength=FOLD_BINS)
+    return total / np.maximum(np.bincount(index, minlength=FOLD_BINS), 1)
+
+
+def _measure(
+    envelope: np.ndarray,
+    rate: int,
+    origin: float,
+    speaker: Speaker,
+    signals: Signals,
+    middle: float,
+) -> SpeakerArrivals | None:
+    search, noise_length = round(SEARCH_SEC * rate), round(NOISE_SEC * rate)
+    start = (origin + speaker.slot_sec) % signals.period_sec
+    observed = 0
+    rows = []
+    for scheduled in np.arange(start, len(envelope) / rate, signals.period_sec):
+        low = round(scheduled * rate) - search
+        high = low + 2 * search + 1
+        if low < noise_length or high > len(envelope):
+            continue
+        observed += 1
+        noise = float(np.median(envelope[low - noise_length : low]))
+        window = envelope[low:high]
+        first = _first_peak(window, MIN_PEAK_TO_NOISE * noise)
+        if first is None:
+            continue
+        position, height = first
+        rows.append(
+            (
+                scheduled,
+                (low + position) / rate,
+                height,
+                height / max(noise, 1e-12),
+                max(0.0, int(window.argmax()) - position) / rate,
+            )
+        )
+    if not rows:
+        return None
+
+    scheduled, times, amplitude, ratio, lag = np.array(rows).T
+    deviation = times - scheduled
+    slope = 0.0
+    if len(rows) >= MIN_PERIODS_FOR_DRIFT:
+        slope = float(theilslopes(deviation, scheduled).slope)
+    at_middle = deviation - slope * (scheduled - middle)
+    # 予定時刻の起点は録音ごとに違うが、全スピーカーに共通なので差を取ると消える
+    offset = float(np.median(at_middle))
+    return SpeakerArrivals(
+        speaker_id=speaker.id,
+        observed=observed,
+        times=times,
+        amplitude=float(np.median(amplitude)),
+        peak_to_noise=float(np.median(ratio)),
+        strongest_lag_sec=float(np.median(lag)),
+        offset_sec=offset,
+        drift_ppm=slope * 1e6 if len(rows) >= MIN_PERIODS_FOR_DRIFT else None,
+        scatter_sec=float(1.4826 * np.median(np.abs(at_middle - offset))),
+    )
+
+
+def _first_peak(window: np.ndarray, floor: float) -> tuple[float, float] | None:
+    """しきい値以上の最初の極大の位置 (小数点以下は放物線で補間) と高さ。"""
+    middle = window[1:-1]
+    threshold = max(floor, FIRST_PEAK_RATIO * float(window.max()))
+    is_peak = (middle >= threshold) & (middle > window[:-2]) & (middle >= window[2:])
+    peaks = np.flatnonzero(is_peak)
+    if len(peaks) == 0:
+        return None
+    i = int(peaks[0]) + 1
+    before, height, after = (float(v) for v in window[i - 1 : i + 2])
+    shift = (before - after) / (2 * (before - 2 * height + after))
+    return i + shift, height - (before - after) * shift / 4
+
+
+def _warnings(samples: np.ndarray, analysis: Analysis, signals: Signals) -> list[str]:
+    warnings = []
+    clipped = int(np.count_nonzero(np.abs(samples) >= 0.999))
+    if clipped > len(samples) * 1e-5:
+        warnings.append(f"音が大きすぎて {clipped} サンプルが振り切れています")
+    missing = [s.id for s in signals.speakers if s.id not in analysis.speakers]
+    if missing:
+        ids = ", ".join(map(str, missing))
+        warnings.append(f"スピーカー {ids} の音が見つかりません")
+    for i, s in analysis.speakers.items():
+        if len(s.times) < s.observed * 0.8:
+            warnings.append(
+                f"スピーカー {i} は {s.observed} 回中 {len(s.times)} 回しか検出できていません"
+            )
+        if s.scatter_sec > 0.3e-3:
+            warnings.append(
+                f"スピーカー {i} の到達時刻のばらつきが大きくなっています "
+                f"({s.scatter_sec * 1e3:.2f} ms)"
+            )
+    return warnings

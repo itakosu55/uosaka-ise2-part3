@@ -1,0 +1,47 @@
+name: Analysis
+
+on:
+  pull_request:
+    paths:
+      - "analysis/**"
+      - "signals.json"
+      - ".github/workflows/analysis.yml"
+  push:
+    branches: [main]
+    paths:
+      - "analysis/**"
+      - "signals.json"
+      - ".github/workflows/analysis.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: analysis
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # v10 のようなメジャー版のタグがないので、コミットで指定する
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          working-directory: analysis
+          python-version: "3.14"
+
+      # m4a の読み込みの試験に使う (ないと試験が省略される)
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
+
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pytest -rs
