@@ -1,0 +1,2 @@
+# ローカル開発用の認証トークン (このファイルを .dev.vars にコピーして値を設定してください)
+ROOM_TOKEN=replace-with-your-random-token
