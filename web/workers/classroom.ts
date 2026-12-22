@@ -1,11 +1,27 @@
 import { DurableObject } from "cloudflare:workers";
 import { isSameHostOrigin } from "../app/lib/auth";
 import {
+  MAX_STORED_RUNS,
+  createRun,
+  findWaitingRecorders,
+  isFieldLayout,
+  isRecorderInfo,
+  isRun,
+  isRunActive,
+  startRun,
+  type FieldLayout,
+  type RecorderInfo,
+  type RecordingSummary,
+  type Run,
+  type RunRequest,
+} from "../app/lib/field";
+import {
   START_DELAY_MS,
   createStoppedPlaybackState,
   isChannel,
   isPlaybackState,
   parseClientMessage,
+  type FieldState,
   type MeasurementRecord,
   type PlaybackState,
   type ServerMessage,
@@ -18,9 +34,11 @@ interface SocketAttachment {
   readonly speakerId: SpeakerId | null;
   readonly channel: Channel | null;
   readonly connectedAtServerMs: number;
+  readonly recorder: RecorderInfo | null;
 }
 
 const PLAYBACK_STORAGE_KEY = "playback";
+const LAYOUT_STORAGE_KEY = "layout";
 const MAX_STORED_MEASUREMENTS = 200;
 
 function readAttachment(ws: WebSocket): SocketAttachment | null {
@@ -43,6 +61,7 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
     speakerId,
     channel,
     connectedAtServerMs: obj.connectedAtServerMs,
+    recorder: isRecorderInfo(obj.recorder) ? obj.recorder : null,
   };
 }
 
@@ -56,6 +75,9 @@ function sendJson(ws: WebSocket, message: ServerMessage): void {
 
 export class Classroom extends DurableObject<Env> {
   private playback: PlaybackState;
+  /** 新しい順 */
+  private runs: Run[] = [];
+  private layout: FieldLayout | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -68,7 +90,20 @@ export class Classroom extends DurableObject<Env> {
           received_at_ms INTEGER NOT NULL,
           payload_json TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS runs (
+          number INTEGER PRIMARY KEY,
+          run_json TEXT NOT NULL
+        );
       `);
+      this.runs = this.ctx.storage.sql
+        .exec("SELECT run_json FROM runs ORDER BY number DESC LIMIT ?", MAX_STORED_RUNS)
+        .toArray()
+        .map((row): unknown => JSON.parse(String(row.run_json)))
+        .filter(isRun);
+      const layout = await this.ctx.storage.get(LAYOUT_STORAGE_KEY);
+      if (isFieldLayout(layout)) {
+        this.layout = layout;
+      }
       const stored = await this.ctx.storage.get(PLAYBACK_STORAGE_KEY);
       if (isPlaybackState(stored)) {
         this.playback = stored;
@@ -107,6 +142,113 @@ export class Classroom extends DurableObject<Env> {
     return speakers;
   }
 
+  private collectRecorders(excludeClientId?: string): RecorderInfo[] {
+    // 再接続した直後は、同じ端末の古い接続が残っていることがある
+    const latest = new Map<string, { at: number; recorder: RecorderInfo }>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = readAttachment(ws);
+      if (!att?.recorder || att.clientId === excludeClientId) continue;
+      const known = latest.get(att.recorder.deviceId);
+      if (known && known.at > att.connectedAtServerMs) continue;
+      latest.set(att.recorder.deviceId, {
+        at: att.connectedAtServerMs,
+        recorder: att.recorder,
+      });
+    }
+    return [...latest.values()].sort((a, b) => a.at - b.at).map((v) => v.recorder);
+  }
+
+  private getFieldState(excludeClientId?: string): FieldState {
+    return {
+      recorders: this.collectRecorders(excludeClientId),
+      runs: this.runs,
+      layout: this.layout,
+    };
+  }
+
+  private isMeasuring(nowMs: number): boolean {
+    const run = this.runs[0];
+    return run !== undefined && isRunActive(run, nowMs);
+  }
+
+  private saveRun(run: Run): void {
+    this.runs = [run, ...this.runs.filter((r) => r.id !== run.id)]
+      .sort((a, b) => b.number - a.number)
+      .slice(0, MAX_STORED_RUNS);
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO runs (number, run_json) VALUES (?, ?)",
+      run.number,
+      JSON.stringify(run),
+    );
+  }
+
+  private async savePlayback(playback: PlaybackState): Promise<void> {
+    this.playback = playback;
+    await this.ctx.storage.put(PLAYBACK_STORAGE_KEY, playback);
+  }
+
+  private async prepareRun(request: RunRequest): Promise<string | null> {
+    const nowMs = Date.now();
+    if (this.isMeasuring(nowMs)) {
+      return "ほかの測定が終わっていません";
+    }
+    const recorders = this.collectRecorders();
+    if (recorders.length === 0) {
+      return "録音端末がつながっていません";
+    }
+    // /speaker から始めた再生が残っていると、録音に混ざる
+    await this.savePlayback(createStoppedPlaybackState(nowMs));
+    this.saveRun(
+      createRun(request, {
+        id: crypto.randomUUID(),
+        number: (this.runs[0]?.number ?? 0) + 1,
+        nowServerMs: nowMs,
+        expected: recorders.map((r) => r.deviceId),
+      }),
+    );
+    return null;
+  }
+
+  private async startPlaybackOf(run: Run): Promise<void> {
+    const nowMs = Date.now();
+    const started = startRun(run, nowMs + START_DELAY_MS);
+    this.saveRun(started);
+    await this.savePlayback({
+      runId: started.id,
+      playing: true,
+      startAtServerMs: started.startAtServerMs,
+      durationSec: started.durationSec,
+      stopAtServerMs: started.stopAtServerMs,
+      updatedAtServerMs: nowMs,
+      sound: started.sound,
+      sweepSpeakerId: started.speakerId,
+    });
+  }
+
+  private async updateRecorder(
+    recorder: RecorderInfo,
+    summary: RecordingSummary | null,
+  ): Promise<void> {
+    const run = this.runs.find((r) => r.id === recorder.runId);
+    if (!run) return;
+    if (summary !== null) {
+      const { deviceId, name, role } = recorder;
+      this.saveRun({
+        ...run,
+        results: { ...run.results, [deviceId]: { name, role, summary } },
+      });
+      return;
+    }
+    if (
+      run === this.runs[0] &&
+      !run.cancelled &&
+      run.startAtServerMs === null &&
+      findWaitingRecorders(run, this.collectRecorders()).length === 0
+    ) {
+      await this.startPlaybackOf(run);
+    }
+  }
+
   private async broadcastState(excludeClientId?: string): Promise<void> {
     const playback = await this.getCurrentPlayback(Date.now());
     const speakers = this.collectSpeakers(excludeClientId);
@@ -114,6 +256,7 @@ export class Classroom extends DurableObject<Env> {
       type: "state",
       playback,
       speakers,
+      field: this.getFieldState(excludeClientId),
     } satisfies ServerMessage);
 
     for (const ws of this.ctx.getWebSockets()) {
@@ -180,6 +323,7 @@ export class Classroom extends DurableObject<Env> {
       speakerId: null,
       channel: null,
       connectedAtServerMs: nowMs,
+      recorder: null,
     };
     server.serializeAttachment(attachment);
 
@@ -191,6 +335,7 @@ export class Classroom extends DurableObject<Env> {
       serverNowMs: nowMs,
       playback,
       speakers,
+      field: this.getFieldState(),
     });
 
     return new Response(null, { status: 101, webSocket: client });
@@ -298,6 +443,7 @@ export class Classroom extends DurableObject<Env> {
             speakerId: parsed.speakerId,
             channel: parsed.channel,
             connectedAtServerMs: prev?.connectedAtServerMs ?? Date.now(),
+            recorder: null,
           };
           ws.serializeAttachment(next);
           await this.broadcastState();
@@ -305,24 +451,66 @@ export class Classroom extends DurableObject<Env> {
         }
         case "start": {
           const nowMs = Date.now();
+          if (this.isMeasuring(nowMs)) {
+            sendJson(ws, { type: "error", message: "進行役の画面で測定中です" });
+            return;
+          }
           const startAtServerMs = nowMs + START_DELAY_MS;
-          const stopAtServerMs = startAtServerMs + parsed.durationSec * 1000;
-          this.playback = {
+          await this.savePlayback({
             runId: crypto.randomUUID(),
             playing: true,
             startAtServerMs,
             durationSec: parsed.durationSec,
-            stopAtServerMs,
+            stopAtServerMs: startAtServerMs + parsed.durationSec * 1000,
             updatedAtServerMs: nowMs,
-          };
-          await this.ctx.storage.put(PLAYBACK_STORAGE_KEY, this.playback);
+          });
           await this.broadcastState();
           return;
         }
         case "stop": {
           const nowMs = Date.now();
-          this.playback = createStoppedPlaybackState(nowMs);
-          await this.ctx.storage.put(PLAYBACK_STORAGE_KEY, this.playback);
+          const run = this.runs[0];
+          if (run && isRunActive(run, nowMs)) {
+            this.saveRun({ ...run, cancelled: true });
+          }
+          await this.savePlayback(createStoppedPlaybackState(nowMs));
+          await this.broadcastState();
+          return;
+        }
+        case "recorder": {
+          const prev = readAttachment(ws);
+          const next: SocketAttachment = {
+            clientId: prev?.clientId ?? crypto.randomUUID(),
+            speakerId: null,
+            channel: null,
+            connectedAtServerMs: prev?.connectedAtServerMs ?? Date.now(),
+            recorder: parsed.recorder,
+          };
+          ws.serializeAttachment(next);
+          await this.updateRecorder(parsed.recorder, parsed.summary);
+          await this.broadcastState();
+          return;
+        }
+        case "prepare": {
+          const problem = await this.prepareRun(parsed.request);
+          if (problem !== null) {
+            sendJson(ws, { type: "error", message: problem });
+            return;
+          }
+          await this.broadcastState();
+          return;
+        }
+        case "start-now": {
+          const run = this.runs[0];
+          if (run && !run.cancelled && run.startAtServerMs === null) {
+            await this.startPlaybackOf(run);
+            await this.broadcastState();
+          }
+          return;
+        }
+        case "layout": {
+          this.layout = parsed.layout;
+          await this.ctx.storage.put(LAYOUT_STORAGE_KEY, parsed.layout);
           await this.broadcastState();
           return;
         }
