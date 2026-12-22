@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "periodSec": 1.5,
+  "chirpSec": 0.1,
+  "fadeSec": 0.005,
+  "amplitude": 0.8,
+  "speakers": [
+    { "id": 1, "slotSec": 0.0,   "startHz": 2000, "endHz": 8000 },
+    { "id": 2, "slotSec": 0.375, "startHz": 2000, "endHz": 8000 },
+    { "id": 3, "slotSec": 0.75,  "startHz": 8000, "endHz": 2000 },
+    { "id": 4, "slotSec": 1.125, "startHz": 8000, "endHz": 2000 }
+  ]
+}
