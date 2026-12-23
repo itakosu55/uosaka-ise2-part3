@@ -93,6 +93,8 @@ export function loader({ request }: Route.LoaderArgs) {
   };
 }
 
+const KEEP_AWAKE_LEVEL = 1e-4;
+
 function getAudioContextConstructor(): typeof AudioContext | null {
   if (typeof window === "undefined") return null;
   const w = window as WindowWithWebkitAudio;
@@ -103,6 +105,8 @@ interface Loop {
   readonly key: string;
   readonly buffer: AudioBuffer;
   readonly periodMs: number;
+  /** 鳴らし直すとき、次の周期を待たずに途中から始める。測位用の音は、途中からでは時刻を測れない */
+  readonly joinMidPeriod: boolean;
 }
 
 type SoundSelection = Pick<PlaybackState, "sound" | "sweepSpeakerId">;
@@ -124,7 +128,23 @@ function createLoop(
   const buffer = ctx.createBuffer(2, data.left.length, ctx.sampleRate);
   buffer.copyToChannel(new Float32Array(data.left), 0);
   buffer.copyToChannel(new Float32Array(data.right), 1);
-  return { key: getLoopKey(selection), buffer, periodMs: data.periodSec * 1000 };
+  return {
+    key: getLoopKey(selection),
+    buffer,
+    periodMs: data.periodSec * 1000,
+    joinMidPeriod: sound === "sweep",
+  };
+}
+
+/**
+ * 無音が 30 秒続くと、Chrome は実際の音声出力を止める。次に鳴らす最初の音は、出力の再開を待つ分だけ
+ * 遅れる (実験では 60〜120 ms)。聞こえない大きさの一定の値を出し続けて、止まらないようにする。
+ */
+function keepOutputAwake(ctx: AudioContext): void {
+  const source = ctx.createConstantSource();
+  source.offset.value = KEEP_AWAKE_LEVEL;
+  source.connect(ctx.destination);
+  source.start();
 }
 
 function readOutputTimestamp(ctx: AudioContext): { contextTime?: number; performanceTime?: number } | null {
@@ -333,6 +353,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
       let startWhen = -1;
       let stopWhen = -1;
       let effectiveStartServerMs = 0;
+      let offsetSec = 0;
 
       // AudioContext 時刻へ変換した結果が過去にならないよう必要に応じて次の周期へ送る
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -342,6 +363,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
           periodMs: loop.periodMs,
           serverNowMs,
           leadTimeMs,
+          joinMidPeriod: loop.joinMidPeriod,
         });
         if (!plan) {
           return;
@@ -358,9 +380,10 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
           startWhen = candidateStart;
           stopWhen = candidateStop;
           effectiveStartServerMs = plan.effectiveStartServerMs;
+          offsetSec = plan.offsetMs / 1000;
           break;
         }
-        leadTimeMs += loop.periodMs;
+        leadTimeMs += loop.joinMidPeriod ? DEFAULT_LEAD_TIME_MS : loop.periodMs;
       }
 
       if (startWhen < 0 || stopWhen <= startWhen) {
@@ -374,7 +397,8 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
 
       activeRunIdRef.current = nextState.runId;
       scheduledStartServerMsRef.current = effectiveStartServerMs;
-      scheduledStartAudioSecRef.current = startWhen;
+      // 途中から始めるときも、周期の先頭にあたる時刻を持つ
+      scheduledStartAudioSecRef.current = startWhen - offsetSec;
       scheduledStopServerMsRef.current = nextState.stopAtServerMs;
       originStartServerMsRef.current = nextState.startAtServerMs;
       loopSourceRef.current = source;
@@ -403,7 +427,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
       };
 
       try {
-        source.start(startWhen);
+        source.start(startWhen, offsetSec);
         source.stop(stopWhen);
       } catch {
         stopLoopSource();
@@ -780,6 +804,7 @@ export default function SpeakerPage({ loaderData }: Route.ComponentProps) {
       const gainNode = ctx.createGain();
       gainNode.gain.value = Math.max(0, Math.min(1, volumePercent / 100));
       gainNode.connect(ctx.destination);
+      keepOutputAwake(ctx);
 
       const chirpLoop = createLoop(ctx, {}, speakerId, channel);
       if (!chirpLoop) throw new Error("測位用の音を作れません");

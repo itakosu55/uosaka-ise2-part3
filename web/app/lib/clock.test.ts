@@ -56,6 +56,7 @@ describe("computeNextStartPlan", () => {
       delayMs: 3_000,
       remainingDurationMs: 30_000,
       skippedPeriods: 0,
+      offsetMs: 0,
     });
   });
 
@@ -73,6 +74,34 @@ describe("computeNextStartPlan", () => {
       delayMs: 800,
       remainingDurationMs: 27_000,
       skippedPeriods: 2,
+      offsetMs: 0,
+    });
+  });
+
+  it("joinMidPeriod なら、次の周期を待たずに途中から始める", () => {
+    const params = {
+      startAtServerMs: 10_000,
+      stopAtServerMs: 40_000,
+      periodMs: 12_000,
+      leadTimeMs: 120,
+      joinMidPeriod: true,
+    };
+    expect(computeNextStartPlan({ ...params, serverNowMs: 11_300 })).toEqual({
+      effectiveStartServerMs: 11_420,
+      delayMs: 120,
+      remainingDurationMs: 28_580,
+      skippedPeriods: 0,
+      offsetMs: 1_420,
+    });
+    expect(computeNextStartPlan({ ...params, serverNowMs: 23_000 })).toMatchObject({
+      effectiveStartServerMs: 23_120,
+      skippedPeriods: 1,
+      offsetMs: 1_120,
+    });
+    // 始まる前なら、先頭から
+    expect(computeNextStartPlan({ ...params, serverNowMs: 7_000 })).toMatchObject({
+      effectiveStartServerMs: 10_000,
+      offsetMs: 0,
     });
   });
 
