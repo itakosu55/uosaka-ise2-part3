@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 340" font-family="Hiragino Sans, Noto Sans JP, Yu Gothic UI, Meiryo, sans-serif" font-size="15" fill="#1f2937">
+<title>反射ではなく最初に届いた音を選ぶ</title>
+<rect width="760" height="340" fill="#fff"/>
+<path d="M30 60H330" stroke="#94a3b8" stroke-width="8"/><text x="180" y="42" text-anchor="middle" fill="#64748b">壁</text>
+<path d="M65 235H290" stroke="#2563eb" stroke-width="3"/><path d="M65 235L180 64L292 230" stroke="#94a3b8" stroke-width="3" stroke-dasharray="7 5" fill="none"/>
+<circle cx="60" cy="235" r="17" fill="#2563eb"/><text x="60" y="240" fill="#fff" text-anchor="middle" font-weight="bold">1</text>
+<rect x="285" y="218" width="20" height="34" rx="4" fill="#ea580c"/>
+<text x="178" y="258" text-anchor="middle" fill="#1d4ed8" font-weight="bold">直接音（最短）</text><text x="180" y="150" text-anchor="middle" fill="#475569">反射</text>
+<text x="60" y="280" text-anchor="middle">スピーカー</text><text x="295" y="280" text-anchor="middle">スマホ</text>
+<path d="M400 60V250H735" fill="none" stroke="#64748b" stroke-width="2"/><text x="567" y="280" text-anchor="middle" fill="#475569">届いた時刻 →</text><text x="400" y="45" text-anchor="middle" fill="#475569">一致度</text>
+<path d="M402 246L425 243L448 247L470 242C482 240 484 165 490 165S498 240 512 243L560 240C574 238 578 92 586 92S598 238 612 240L640 236C650 232 652 190 658 190S666 236 682 241L728 245" fill="none" stroke="#1f2937" stroke-width="2.500"/>
+<path d="M400 215H735" stroke="#dc2626" stroke-width="1.500" stroke-dasharray="5 5"/><text x="733" y="209" text-anchor="end" font-size="13" fill="#b91c1c">しきい値</text>
+<circle cx="490" cy="165" r="6" fill="#2563eb"/><text x="482" y="130" text-anchor="middle" fill="#1d4ed8" font-weight="bold">最初の山</text><text x="482" y="150" text-anchor="middle" fill="#1d4ed8" font-weight="bold">→ 採用</text>
+<text x="600" y="80" text-anchor="middle" fill="#475569">大きいが遅い山 → 使わない</text>
+<text x="380" y="322" text-anchor="middle" fill="#64748b" font-size="13">模式図。直接音が人や物で弱まると、反射のほうが大きくなることがある</text></svg>

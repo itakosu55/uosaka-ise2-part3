@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" font-family="Hiragino Sans, Noto Sans JP, Yu Gothic UI, Meiryo, sans-serif" font-size="15" fill="#1f2937">
+<title>機材の配置</title>
+<rect width="760" height="400" fill="#fff"/>
+<rect x="50" y="50" width="420" height="300" fill="#f8fafc" stroke="#94a3b8" stroke-width="2"/>
+<text x="260" y="35" text-anchor="middle" fill="#64748b">部屋を上から見た図</text>
+<g stroke="#2563eb" stroke-width="2" stroke-dasharray="6 5" fill="none">
+<path d="M75 75L380 215M445 75L380 215M75 325L380 215M445 325L380 215"/></g>
+<g fill="#2563eb"><circle cx="75" cy="75" r="17"/><circle cx="445" cy="75" r="17"/><circle cx="75" cy="325" r="17"/><circle cx="445" cy="325" r="17"/></g>
+<g fill="#fff" text-anchor="middle" font-weight="bold"><text x="75" y="80">1</text><text x="445" y="80">2</text><text x="75" y="330">3</text><text x="445" y="330">4</text></g>
+<rect x="250" y="183" width="20" height="34" rx="4" fill="#16a34a"/>
+<text x="243" y="205" text-anchor="end" fill="#15803d" font-weight="bold">基準端末</text>
+<rect x="370" y="198" width="20" height="34" rx="4" fill="#ea580c"/>
+<text x="363" y="221" text-anchor="end" fill="#c2410c" font-weight="bold">移動端末</text>
+<g transform="translate(500 85)">
+<circle cx="12" cy="0" r="10" fill="#2563eb"/><text x="32" y="5" font-weight="bold">スピーカー 4 台</text><text x="32" y="27" fill="#475569">順番に短い音を鳴らす</text>
+<rect x="5" y="72" width="14" height="24" rx="3" fill="#16a34a"/><text x="32" y="85" font-weight="bold">基準端末 1 台</text><text x="32" y="107" fill="#475569">位置がわかっている場所に</text><text x="32" y="127" fill="#475569">置いたまま録音する</text>
+<rect x="5" y="172" width="14" height="24" rx="3" fill="#ea580c"/><text x="32" y="185" font-weight="bold">移動端末 1 台以上</text><text x="32" y="207" fill="#475569">位置を知りたい場所に</text><text x="32" y="227" fill="#475569">置いて録音する</text>
+</g></svg>
