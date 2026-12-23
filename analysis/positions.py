@@ -1,6 +1,7 @@
 """基準端末と、置き場所を変えながら録音した端末の録音から、置いた場所を求める。
 
-1. 基準端末の録音から、各スピーカーの再生のズレと時計の進み方を求める。
+1. 基準端末の録音から、各スピーカーの再生のズレと時計の進み方を求める。再生が途中で突然
+   ずれたときは、ずれた時刻と大きさも求める。
 2. それを差し引き、もう 1 台に音が届いた時刻を、周期ごとの距離に直す。
 3. 距離が変わらない区間を、1 か所に置かれていた時間とみなす。
 4. すべての場所を、録音開始の差などと一緒に最小二乗法で求める。直接音が遮られると反射を
@@ -10,7 +11,7 @@
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,6 +47,12 @@ OUTLIER_CM = 15.0
 MIN_DETECTIONS = 5
 # 基準端末で、距離が中央値の近くにそろうべき検出の割合。動かした端末ではこれを下回る。
 MIN_STEADY_RATIO = 0.5
+# 再生の突然のズレを探すときに、前後で比べる検出の数と、ズレとみなす最小の大きさ。端末の処理が
+# 間に合わないと、再生がまとまった単位 (48 kHz で 192 サンプルなら 1.4 m) で遅れる。
+STEP_DETECTIONS = 5
+MIN_STEP_CM = 30.0
+# ズレとみなすのに必要な、前後それぞれの値にそろう検出の割合。
+MIN_STEP_AGREEMENT = 0.8
 # スピーカーに囲まれた範囲の外側で、位置を探す幅の割合。
 SEARCH_MARGIN = 0.15
 
@@ -223,8 +230,13 @@ def _distances(
 
     known = np.full((len(reference), len(ids)), np.nan)
     phases = []
+    steps = {}
     for column, i in enumerate(ids):
         channels = [detected(a, i) for a in reference]
+        steps[i] = _playback_steps(
+            channels[0], detected(moving[0], i) - lead, period, speed
+        )
+        channels = [_remove_steps(t, t, steps[i]) for t in channels]
         slope = np.median(
             [_clock_slope(t, period) for t in channels if len(t) >= MIN_DETECTIONS]
         )
@@ -250,6 +262,7 @@ def _distances(
             inside = (frame >= 0) & (frame < frames)
             frame, t = frame[inside], t[inside]
             times[frame, channel, column] = t
+            t = _remove_steps(t, t - lead, steps[i])
             delays[frame, channel, column] = t - slope * (t - lead) - phase
     delays = wrap(delays - center(delays[np.isfinite(delays)]))
     return known, times, delays * speed
@@ -262,9 +275,67 @@ def _first_steady(times: np.ndarray, period: float) -> float:
     return float(times[both[0]] if len(both) else times[0])
 
 
+def _lateness(times: np.ndarray, period: float) -> np.ndarray:
+    return times - period * np.round((times - times[0]) / period)
+
+
 def _clock_slope(times: np.ndarray, period: float) -> float:
-    lateness = times - period * np.round((times - times[0]) / period)
-    return float(theilslopes(lateness, times).slope)
+    return float(theilslopes(_lateness(times, period), times).slope)
+
+
+def _playback_steps(
+    fixed: np.ndarray, moving: np.ndarray, period: float, speed: float
+) -> list[tuple[float, float]]:
+    """1 台のスピーカーの再生が突然ずれた時刻と、ズレの大きさ (秒)。
+
+    fixed は基準端末、moving はもう 1 台の到達時刻で、どちらも基準端末の録音での時刻。
+    """
+    count = STEP_DETECTIONS
+    if len(fixed) < 2 * count:
+        return []
+    lateness = _lateness(fixed, period)
+    # 近い検出どうしで比べた変化の中央値は、突然のズレの影響をほとんど受けない
+    slope = np.median(
+        (lateness[count:] - lateness[:-count]) / (fixed[count:] - fixed[:-count])
+    )
+
+    def change(times: np.ndarray, at: float, count: int) -> tuple[float, float]:
+        """時刻 at の前後での到達時刻の変化と、前後それぞれの値にそろう検出の割合。"""
+        split = np.searchsorted(times, at)
+        near = times[max(0, split - count) : split + count]
+        if min(split, len(times) - split) < count:
+            return 0.0, 0.0
+        late = _lateness(near, period) - slope * near
+        before, after = np.median(late[:count]), np.median(late[count:])
+        spread = np.abs(late - np.repeat([before, after], count))
+        return float(after - before), float(np.mean(spread * speed < CLUSTER_CM))
+
+    steps = []
+    candidates = []
+    for at in [*(fixed - period / 2), np.inf]:
+        size, agreement = change(fixed, at, count)
+        if abs(size) * speed >= MIN_STEP_CM and agreement >= MIN_STEP_AGREEMENT:
+            candidates.append((agreement, at, size))
+        elif candidates:
+            _, at, size = max(candidates)
+            candidates = []
+            # 移動の前後を含みにくいように、もう 1 台では短い間だけを比べる
+            seen, steady = change(moving, at, MIN_AGREEING)
+            if steady >= MIN_STEP_AGREEMENT:
+                # そこで変わっていなければ、基準端末の前が一時的に遮られただけ
+                confirmed = abs(seen - size) < abs(size) / 2
+            else:
+                # 移動中で確かめられない。処理が間に合わずに起きるのは、遅れる向きのズレだけ
+                confirmed = size > 0
+            if confirmed:
+                steps.append((float(at), size))
+    return steps
+
+
+def _remove_steps(
+    times: np.ndarray, at: np.ndarray, steps: list[tuple[float, float]]
+) -> np.ndarray:
+    return times - sum(size * (at >= when) for when, size in steps)
 
 
 def _earliest(values: np.ndarray) -> float:
@@ -405,22 +476,49 @@ class _Solver:
         )
 
     def solve(self) -> np.ndarray:
-        distance = np.linalg.norm(self.speakers - self.reference, axis=1)
-        playback = self.known[0] - distance
-        start, places = self._initial_places(playback)
         best = None
-        # マイクの向きは分からないので、いくつかの向きから始めて最もよく合うものを選ぶ
-        for angle in np.arange(8) * np.pi / 4:
-            mics = MIC_SPACING_CM * np.array([np.cos(angle), np.sin(angle)])
-            vector = np.concatenate(
-                [playback, [start], mics, places.ravel(), np.tile(mics, len(places))]
-            )
-            result = least_squares(self._residuals, vector, x_scale=10.0)
-            if best is None or result.cost < best.cost:
-                best = result
+        for playback, start, places in self._initial_guesses():
+            # マイクの向きは分からないので、いくつかの向きから始めて最もよく合うものを選ぶ
+            for angle in np.arange(8) * np.pi / 4:
+                mics = MIC_SPACING_CM * np.array([np.cos(angle), np.sin(angle)])
+                tiled = np.tile(mics, len(places))
+                vector = np.concatenate(
+                    [playback, [start], mics, places.ravel(), tiled]
+                )
+                result = least_squares(self._residuals, vector, x_scale=10.0)
+                if best is None or result.cost < best.cost:
+                    best = result
         return best.x
 
-    def _initial_places(self, playback: np.ndarray) -> tuple[float, np.ndarray]:
+    def _initial_guesses(self) -> Iterator[tuple[np.ndarray, float, np.ndarray]]:
+        """再生のズレ、録音開始の差、場所の初期値の候補。
+
+        基準端末で 1 台の直接音が遮られていると、そのスピーカーの再生のズレを大きく見誤る。
+        そこで、1 台ずつ除いて場所を求め、除いた 1 台の再生のズレを場所の側から求めた候補も試す。
+        """
+        distance = np.linalg.norm(self.speakers - self.reference, axis=1)
+        playback = self.known[0] - distance
+        everyone = np.ones(len(playback), dtype=bool)
+        yield playback, *self._initial_places(playback, everyone)
+        heard = np.isfinite(self.observed).any(axis=1)
+        for doubted in range(len(playback)):
+            used = everyone.copy()
+            used[doubted] = False
+            if np.any(np.count_nonzero(heard[:, used], axis=1) < 3):
+                continue
+            start, places = self._initial_places(playback, used)
+            flat = np.linalg.norm(places - self.speakers[doubted, :2], axis=1)
+            away = np.hypot(flat, self.speakers[doubted, 2] - self.heights)
+            seen = self.observed[:, :, doubted] - start - away[:, None]
+            guess = playback.copy()
+            guess[doubted] = _earliest(seen.ravel())
+            # 差が小さければ、除かなくても同じ答えに落ち着く
+            if abs(guess[doubted] - playback[doubted]) > OUTLIER_CM:
+                yield guess, start, places
+
+    def _initial_places(
+        self, playback: np.ndarray, used: np.ndarray
+    ) -> tuple[float, np.ndarray]:
         """格子の上を総当たりして、録音開始の差と、場所ごとのおおよその位置を選ぶ。"""
         step = max(5.0, (self.high - self.low).max() / 100)
         axes = [
@@ -434,6 +532,7 @@ class _Solver:
             flat = np.linalg.norm(grid[:, None] - self.speakers[:, :2], axis=-1)
             distance = np.hypot(flat, self.speakers[:, 2] - self.heights[place])
             errors = self.observed[place] - playback - distance[:, None]
+            errors = errors[..., used]
             errors = errors.reshape(len(grid), -1)
             return errors[:, np.isfinite(errors).all(axis=0)]
 
