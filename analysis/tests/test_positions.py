@@ -28,6 +28,7 @@ def record(
     ppm: float = 0.0,
     music_from: float = 5.0,
     blocked: Sequence[tuple[int, int, int]] = (),
+    late: Sequence[tuple[int, float, float]] = (),
     missing: Sequence[int] = (),
     room: Room = ROOM,
     noise_sec: float = 1e-5,
@@ -36,6 +37,7 @@ def record(
     """places に順に置いた端末の、マイクごとの検出結果を作る。
 
     blocked は、直接音が遮られて反射が届く (場所, マイク, スピーカー)。
+    late は、途中から届くのが遅れる (スピーカー, 遅れ始める時刻, 遅れの秒数)。
     """
     rng = np.random.default_rng(seed)
     duration = len(places) * (STAY_SEC + MOVE_SEC)
@@ -62,11 +64,12 @@ def record(
                 distance = np.linalg.norm(
                     np.subtract((x, y, z), room.speakers[speaker.id])
                 )
-                if since > STAY_SEC:  # 移動中
+                if since > STAY_SEC and len(set(places)) > 1:  # 移動中
                     distance += rng.uniform(20, 300)
                 if (index, channel, speaker.id) in blocked:
                     distance += 150
                 heard = played + distance / 100 / SOUND_SPEED - start
+                heard += sum(d for i, t, d in late if i == speaker.id and played >= t)
                 times.append(heard * (1 + ppm * 1e-6) + rng.normal(0, noise_sec))
             # 鳴り始める前に、雑音を拾った検出
             ghosts = [music_from - start - 3.3] if music_from - start > 4 else []
@@ -151,6 +154,51 @@ def test_blocked_direct_sound():
 
     assert max(errors_cm(spots)) < 5
     assert [s.direct for s in spots] == [6, 6, 6, 6]
+
+
+def test_playback_falls_behind():
+    """2 台のスピーカーの再生が、置いている間と移動中に突然遅れる。"""
+    late = [(4, 33.0, 192 / 48000), (4, 67.5, 1152 / 48000), (2, 52.0, 0.004)]
+
+    spots = locate(
+        reference(late=late),
+        record(PLACES, late=late),
+        ROOM,
+        SIGNALS,
+        SOUND_SPEED,
+        heights(),
+    )
+
+    assert max(errors_cm(spots)) < 1.5
+    assert all(s.direct == s.observations == 8 for s in spots)
+
+
+@pytest.mark.parametrize("speaker", [1, 2, 3, 4])
+def test_reference_never_hears_direct_sound(speaker):
+    """基準端末には、1 台の音が最初から最後まで 1.5 m 長い反射でしか届かない。"""
+    blocked = [(i, c, speaker) for i in range(len(PLACES)) for c in (0, 1)]
+
+    spots = locate(
+        reference(blocked=blocked),
+        record(PLACES),
+        ROOM,
+        SIGNALS,
+        SOUND_SPEED,
+        heights(),
+    )
+
+    assert max(errors_cm(spots)) < 3
+
+
+def test_reference_blocked_for_a_while():
+    """基準端末の前を 12 秒間だけ遮られても、再生が遅れたとはみなさない。"""
+    late = [(4, 29.0, 0.0044), (4, 41.0, -0.0044)]
+
+    spots = locate(
+        reference(late=late), record(PLACES), ROOM, SIGNALS, SOUND_SPEED, heights()
+    )
+
+    assert max(errors_cm(spots)) < 1.5
 
 
 def test_short_disturbance_does_not_split_a_place():
