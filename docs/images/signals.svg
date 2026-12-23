@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 290" font-family="Hiragino Sans, Noto Sans JP, Yu Gothic UI, Meiryo, sans-serif" font-size="15" fill="#1f2937">
+<title>1 周期 1.5 秒の中で 4 台が順番に鳴る</title>
+<rect width="760" height="290" fill="#fff"/>
+<g stroke="#e2e8f0" stroke-width="2"><path d="M90 80H720M90 200H720"/></g>
+<path d="M90 60V210H725" fill="none" stroke="#64748b" stroke-width="2"/>
+<g fill="#475569" text-anchor="end"><text x="80" y="85">8 kHz</text><text x="80" y="205">2 kHz</text></g>
+<text x="80" y="45" text-anchor="end" fill="#475569">音の高さ</text>
+<g stroke-width="6" stroke-linecap="round"><path d="M90 200L132 80M247.500 200L289.500 80" stroke="#2563eb"/><path d="M405 80L447 200M562.500 80L604.500 200" stroke="#ea580c"/></g>
+<g text-anchor="middle" font-weight="bold"><text x="120" y="62" fill="#1d4ed8">1 上昇</text><text x="277" y="62" fill="#1d4ed8">2 上昇</text><text x="426" y="62" fill="#c2410c">3 下降</text><text x="584" y="62" fill="#c2410c">4 下降</text></g>
+<g stroke="#64748b" stroke-width="2"><path d="M90 210v7M247.500 210v7M405 210v7M562.500 210v7M720 210v7"/></g>
+<g text-anchor="middle" fill="#475569"><text x="90" y="236">0</text><text x="247" y="236">0.375</text><text x="405" y="236">0.75</text><text x="562" y="236">1.125</text><text x="720" y="236">1.5 秒</text></g>
+<text x="405" y="270" text-anchor="middle">1 回の音は 0.1 秒。1.5 秒ごとに同じ並びを繰り返す</text></svg>

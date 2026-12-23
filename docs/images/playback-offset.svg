@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" font-family="Hiragino Sans, Noto Sans JP, Yu Gothic UI, Meiryo, sans-serif" font-size="15" fill="#1f2937">
+<title>基準端末で再生のズレを打ち消す例</title>
+<rect width="760" height="440" fill="#fff"/>
+<text x="20" y="30" font-weight="bold">例: スピーカー 2 の再生だけが 5 ms 遅れている場合</text>
+<text x="20" y="52" font-size="13" fill="#475569">時刻は、予定どおりに鳴った瞬間からの経過時間</text>
+<g><text x="20" y="100" font-weight="bold" fill="#15803d">基準端末</text><text x="20" y="122" font-size="13" fill="#475569">2 台から同じ距離</text>
+<path d="M190 115H715" stroke="#64748b" stroke-width="2"/>
+<g stroke-width="7" stroke-linecap="round"><path d="M390 85V115" stroke="#2563eb"/><path d="M490 85V115" stroke="#ea580c"/></g>
+<text x="390" y="74" text-anchor="middle" fill="#1d4ed8">1 の音 10 ms</text><text x="500" y="74" text-anchor="middle" fill="#c2410c">2 の音 15 ms</text>
+<path d="M390 130v8H490v-8" fill="none" stroke="#15803d" stroke-width="2"/><text x="440" y="160" text-anchor="middle" fill="#15803d" font-weight="bold">差 5 ms = 再生のズレ</text></g>
+<g><text x="20" y="230" font-weight="bold" fill="#c2410c">移動端末</text><text x="20" y="252" font-size="13" fill="#475569">スピーカー 1 の近く</text>
+<path d="M190 245H715" stroke="#64748b" stroke-width="2"/>
+<g stroke-width="7" stroke-linecap="round"><path d="M290 215V245" stroke="#2563eb"/><path d="M590 215V245" stroke="#ea580c"/></g>
+<text x="290" y="204" text-anchor="middle" fill="#1d4ed8">1 の音 5 ms</text><text x="590" y="204" text-anchor="middle" fill="#c2410c">2 の音 20 ms</text>
+<path d="M290 260v8H590v-8" fill="none" stroke="#c2410c" stroke-width="2"/><text x="440" y="290" text-anchor="middle" fill="#c2410c" font-weight="bold">差 15 ms = 再生のズレ + 距離の差</text></g>
+<rect x="20" y="320" width="720" height="98" rx="8" fill="#f1f5f9"/>
+<text x="380" y="353" text-anchor="middle" font-size="18" font-weight="bold">15 ms − 5 ms = 10 ms</text>
+<text x="380" y="381" text-anchor="middle">音は 10 ms で約 3.4 m 進む</text>
+<text x="380" y="404" text-anchor="middle">→ 移動端末は、スピーカー 1 よりスピーカー 2 から約 3.4 m 遠い</text></svg>
