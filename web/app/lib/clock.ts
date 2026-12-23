@@ -13,6 +13,8 @@ export interface StartPlanParams {
   readonly periodMs: number;
   readonly serverNowMs: number;
   readonly leadTimeMs?: number;
+  /** true なら、次の周期の先頭を待たずに途中から鳴らす。周期の長い音で、長く無音にしないため */
+  readonly joinMidPeriod?: boolean;
 }
 
 export interface StartPlan {
@@ -20,6 +22,8 @@ export interface StartPlan {
   readonly delayMs: number;
   readonly remainingDurationMs: number;
   readonly skippedPeriods: number;
+  /** 鳴らし始める、周期の中の位置 */
+  readonly offsetMs: number;
 }
 
 export interface OutputTimestampLike {
@@ -195,6 +199,7 @@ export function estimateServerNowMs(perfNowMs: number, offsetMs: number): number
 
 /**
  * startAtServerMs を周期先頭とし、serverNowMs + leadTimeMs 以降で最初の周期先頭を求める。
+ * joinMidPeriod なら、周期の途中でも serverNowMs + leadTimeMs から始める。
  * stopAtServerMs を超えてしまう場合は null を返す。
  */
 export function computeNextStartPlan(params: StartPlanParams): StartPlan | null {
@@ -214,11 +219,12 @@ export function computeNextStartPlan(params: StartPlanParams): StartPlan | null 
   }
 
   const minStart = serverNowMs + leadTimeMs;
-  const skippedPeriods =
-    startAtServerMs >= minStart
-      ? 0
-      : Math.ceil((minStart - startAtServerMs) / periodMs);
-  const effectiveStartServerMs = startAtServerMs + skippedPeriods * periodMs;
+  const late = Math.max(0, minStart - startAtServerMs);
+  const skippedPeriods = params.joinMidPeriod
+    ? Math.floor(late / periodMs)
+    : Math.ceil(late / periodMs);
+  const offsetMs = params.joinMidPeriod ? late % periodMs : 0;
+  const effectiveStartServerMs = startAtServerMs + skippedPeriods * periodMs + offsetMs;
   const remainingDurationMs = stopAtServerMs - effectiveStartServerMs;
 
   if (remainingDurationMs <= 0) {
@@ -230,6 +236,7 @@ export function computeNextStartPlan(params: StartPlanParams): StartPlan | null 
     delayMs: effectiveStartServerMs - serverNowMs,
     remainingDurationMs,
     skippedPeriods,
+    offsetMs,
   };
 }
 
