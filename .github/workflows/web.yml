@@ -1,0 +1,45 @@
+name: Web
+
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "signals.json"
+      - ".github/workflows/web.yml"
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "signals.json"
+      - ".github/workflows/web.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # pnpm (版は web/package.json の packageManager) と Node.js を入れ、pnpm install まで行う
+      - uses: pnpm/setup@v3
+        with:
+          working-directory: web
+          runtime: node@24 # Cloudflare Workers Builds の標準と同じメジャー版
+          require-lockfile: true
+          cache: true
+
+      - run: pnpm test
+      - run: pnpm run typecheck
+      - run: pnpm run build
